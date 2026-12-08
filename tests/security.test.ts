@@ -151,7 +151,7 @@ test('the ban file is capped and keeps active bans first', () => {
   const file = join(dataDir, 'cap-bans.json')
   const cap = 200
   assert.ok(MAX_RECORDS >= cap)
-  const store = new BanStore(file, cap)
+  const store = new BanStore(file, cap, Number.POSITIVE_INFINITY)
   const now = Date.now()
   for (let index = 0; index < cap + 50; index += 1) {
     store.add({ id: `d${index}`, bannedAt: now - index, expiresAt: index < 10 ? now - 1 : now + 60_000, signals: ['x'], userAgent: '', network: '' })

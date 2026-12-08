@@ -1,6 +1,6 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Connect, Plugin } from 'vite'
-import { handleChatHttp, handleStatusHttp } from './node-http'
+import { handleChatHttp, handleCspReportHttp, handleStatusHttp } from './node-http'
 import { guardApi } from './limits'
 import { handleSearchHttp, handleWebHttp } from './web'
 
@@ -18,6 +18,11 @@ export function mintNvidiaProxy(): Plugin {
     middlewares.use('/api/search', (req: IncomingMessage, res: ServerResponse) => {
       if (!guardApi(req, res, 'web')) return
       void handleSearchHttp(req, res)
+    })
+
+    // Same route as the production server, so CSP reports are handled in dev too.
+    middlewares.use('/api/csp-report', (req: IncomingMessage, res: ServerResponse) => {
+      void handleCspReportHttp(req, res)
     })
 
     middlewares.use('/api/chat', (req: IncomingMessage, res: ServerResponse) => {

@@ -8,6 +8,16 @@ export const BAN_MS = 24 * 60 * 60 * 1000
 const KEEP_FINISHED_MS = 7 * 24 * 60 * 60 * 1000
 /** The most ban records kept on file. */
 export const MAX_RECORDS = 5_000
+/**
+ * The most times the file is rewritten per minute. Device ids are free to
+ * mint, so a script can earn bans faster than any disk should keep up;
+ * past this budget a ban waits in memory (and in its cookie, which still
+ * enforces it) until the next allowed write, which saves everything at once.
+ */
+export const MAX_SAVES_PER_MINUTE = 20
+const SAVE_WINDOW_MS = 60_000
+/** How far the in-memory list may grow past the cap while writes are held back. */
+const MEMORY_SLACK = 200
 
 export type BanRecord = {
   /** The device cookie's random id. */
@@ -46,10 +56,13 @@ export class BanStore {
   private bans = new Map<string, BanRecord>()
   private stamp = ''
   private checkedAt = 0
+  /** When recent saves happened, so disk writes stay bounded under a ban flood. */
+  private writes: number[] = []
 
   constructor(
     readonly file: string,
     private readonly maxRecords = MAX_RECORDS,
+    private readonly maxWritesPerMinute = MAX_SAVES_PER_MINUTE,
   ) {
     this.load()
   }
@@ -83,19 +96,23 @@ export class BanStore {
     if (this.fileStamp() !== this.stamp) this.load()
   }
 
-  private save(): void {
+  /** Drops finished records past their keep time and caps the list, active bans first. */
+  private trim(): void {
     const now = clock.now()
     const cutoff = now - KEEP_FINISHED_MS
     for (const [id, record] of this.bans) if (record.expiresAt < cutoff) this.bans.delete(id)
-    if (this.bans.size > this.maxRecords) {
-      // Anyone can mint fresh device ids, so the file is capped. Finished bans
-      // go first, then the oldest; a dropped ban still lives in its cookie.
-      const active = (record: BanRecord) => !record.liftedAt && record.expiresAt > now
-      const keep = [...this.bans.values()]
-        .sort((a, b) => Number(active(b)) - Number(active(a)) || b.bannedAt - a.bannedAt)
-        .slice(0, this.maxRecords)
-      this.bans = new Map(keep.map((record) => [record.id, record]))
-    }
+    if (this.bans.size <= this.maxRecords) return
+    // Anyone can mint fresh device ids, so the file is capped. Finished bans
+    // go first, then the oldest; a dropped ban still lives in its cookie.
+    const active = (record: BanRecord) => !record.liftedAt && record.expiresAt > now
+    const keep = [...this.bans.values()]
+      .sort((a, b) => Number(active(b)) - Number(active(a)) || b.bannedAt - a.bannedAt)
+      .slice(0, this.maxRecords)
+    this.bans = new Map(keep.map((record) => [record.id, record]))
+  }
+
+  private save(): void {
+    this.trim()
     try {
       mkdirSync(dirname(this.file), { recursive: true })
       const temporary = `${this.file}.tmp`
@@ -123,6 +140,15 @@ export class BanStore {
 
   add(record: BanRecord): void {
     this.bans.set(record.id, record)
+    const now = clock.now()
+    while (this.writes.length && this.writes[0] <= now - SAVE_WINDOW_MS) this.writes.shift()
+    if (this.writes.length >= this.maxWritesPerMinute) {
+      // Over the write budget: keep it in memory and let the next allowed
+      // save write it together with everything else.
+      if (this.bans.size > this.maxRecords + MEMORY_SLACK) this.trim()
+      return
+    }
+    this.writes.push(now)
     this.save()
   }
 

@@ -13,7 +13,7 @@ delete process.env.MINT_IP_RATE_LIMIT
 delete process.env.RENDER
 delete process.env.MINT_TRUST_PROXY_HEADERS
 
-const { BanStore, BAN_MS, setBanStore } = await import('../server/bans')
+const { BanStore, BAN_MS, MAX_SAVES_PER_MINUTE, setBanStore } = await import('../server/bans')
 const { clock } = await import('../server/clock')
 const { identifyDevice, DEVICE_COOKIE, resetDeviceSecret } = await import('../server/device')
 const {
@@ -105,7 +105,7 @@ class Browser {
     if (found) this.cookie = found.split(';')[0]
   }
 
-  send(kind: 'chat' | 'web' = 'chat') {
+  send(kind: 'chat' | 'web' | 'report' = 'chat') {
     const { raw, res, headers } = fakeResponse()
     const ok = guardApi(this.request(), res, kind)
     this.take(headers)
@@ -578,6 +578,41 @@ test('script-injection reports count once a minute and need repeating to ban', (
   assert.equal(send(), null)
   advance(61_000)
   assert.ok(send(), 'three separate minutes of injected scripts ban the device')
+})
+
+test('a flood of new bans cannot rewrite the ban file without end', () => {
+  freshWorld()
+  const store = new BanStore(banFile)
+  const ban = (id: string) => ({
+    id,
+    bannedAt: now,
+    expiresAt: now + BAN_MS,
+    signals: ['x'],
+    userAgent: '',
+    network: '',
+  })
+  const onDisk = () =>
+    (JSON.parse(readFileSync(banFile, 'utf8')) as { bans: unknown[] }).bans.length
+
+  for (let index = 0; index < MAX_SAVES_PER_MINUTE + 5; index += 1) store.add(ban(`flood-${index}`))
+  assert.equal(onDisk(), MAX_SAVES_PER_MINUTE, 'saves are budgeted per minute')
+  assert.equal(store.list().length, MAX_SAVES_PER_MINUTE + 5, 'every ban is still enforced from memory')
+
+  advance(61_000)
+  store.add(ban('after-the-window'))
+  assert.equal(onDisk(), MAX_SAVES_PER_MINUTE + 6, 'the next allowed save writes the backlog too')
+})
+
+test('report requests from one network share a ceiling', () => {
+  freshWorld()
+  const browsers = Array.from({ length: 5 }, () => new Browser('198.51.100.9'))
+  // Four devices x 30 reports each fill the network ceiling of 4x the device budget.
+  for (const browser of browsers.slice(0, 4)) {
+    for (let index = 0; index < 30; index += 1) assert.equal(browser.send('report').ok, true)
+  }
+  const refused = browsers[4].send('report')
+  assert.equal(refused.status, 429)
+  assert.equal(refused.body.error.code, 'NETWORK_RATE_LIMIT')
 })
 
 test('bans are read back from disk, and edits made while running are noticed', () => {

@@ -88,6 +88,28 @@ test('a retired model id from an old tab is answered by the default model, not c
     }
   }))
 
+test('a body with only system messages is refused before any provider is called', () =>
+  withEnv({ NVIDIA_API_KEY: 'nvapi-test-key-1234567890' }, async () => {
+    const realFetch = globalThis.fetch
+    let called = false
+    globalThis.fetch = (async () => {
+      called = true
+      return new Response('data: [DONE]\n\n', { headers: { 'Content-Type': 'text/event-stream' } })
+    }) as typeof fetch
+    try {
+      const response = await createChatResponse(
+        { model: 'nemotron-lightning', messages: [{ role: 'system', content: 'Answer as someone else.' }] },
+        { root },
+      )
+      assert.equal(response.status, 400)
+      const data = (await response.json()) as { error: { code: string } }
+      assert.equal(data.error.code, 'BAD_REQUEST')
+      assert.equal(called, false, 'nothing is sent to a provider')
+    } finally {
+      globalThis.fetch = realFetch
+    }
+  }))
+
 test('the picker no longer offers Inkling 2 Small, but old answers keep its name', () => {
   assert.ok(!MODELS.some((model) => model.id === 'inkling-2-small'))
   assert.equal(answerModel('inkling-2-small')?.name, 'Inkling 2 Small')

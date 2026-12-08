@@ -104,7 +104,6 @@ function deviceLimit(kind: ApiKind): number {
 }
 
 function networkLimit(kind: ApiKind): number {
-  if (kind === 'report') return 0
   if (kind === 'chat') {
     const configured = wholeNumber('MINT_IP_RATE_LIMIT')
     if (configured !== null) return configured

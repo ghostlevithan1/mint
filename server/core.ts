@@ -481,7 +481,9 @@ function normalizeMessages(value: unknown): UpstreamMessage[] {
     if (parts.length) messages.push({ role, content: parts })
   }
 
-  if (!messages.length) {
+  // A conversation of nothing but system messages has no turn to answer and
+  // would still be forwarded to a provider, so it is refused here.
+  if (!messages.length || !messages.some((message) => message.role !== 'system')) {
     throw new HttpError(400, 'BAD_REQUEST', 'At least one user message is required.')
   }
 
