@@ -22,6 +22,24 @@ test('parsePdfSpec rejects bad input and drops unknown blocks', () => {
   assert.deepEqual(doc.blocks, [{ type: 'text', text: 'hi' }])
 })
 
+test('parsePdfSpec takes near-miss documents from small models', () => {
+  // Unquoted keys, single quotes, alias block names and fields, items as lines.
+  const doc = parsePdfSpec(
+    "{title: 'Revision', blocks: [{type: 'header', text: 'Cells'}, {type: 'paragraph', content: 'All living things are made of cells.'}, {type: 'list', items: 'Nucleus\\nMembrane'}, {type: 'numbered', items: ['One', 'Two']}, {type: 'divider'}]}",
+  )
+  assert.equal(doc.title, 'Revision')
+  assert.deepEqual(doc.blocks, [
+    { type: 'heading', text: 'Cells', level: 1 },
+    { type: 'text', text: 'All living things are made of cells.' },
+    { type: 'bullets', items: ['Nucleus', 'Membrane'] },
+    { type: 'numbers', items: ['One', 'Two'] },
+    { type: 'rule' },
+  ])
+  // A bare block list, a table from row objects, and a trailing comma.
+  const table = parsePdfSpec('[{"type":"table","rows":[{"a":"H1","b":"H2"},["x","y"]]},]')
+  assert.deepEqual(table.blocks, [{ type: 'table', rows: [['H1', 'H2'], ['x', 'y']] }])
+})
+
 test('pdfFilename is safe', () => {
   assert.equal(pdfFilename('../../evil name.pdf', ''), 'evil-name.pdf')
   assert.equal(pdfFilename('', 'My Notes!'), 'My-Notes.pdf')

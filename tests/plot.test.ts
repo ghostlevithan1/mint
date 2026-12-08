@@ -251,6 +251,25 @@ test('diagram specs validate their type and node count', () => {
   assert.equal(parseDiagramSpec('{"nodes":[{"label":"A"},{"label":"B"}]}').type, 'steps')
 })
 
+test('diagram specs take near-miss shapes from small models', () => {
+  // Unquoted keys, single quotes, a type alias, nodes as plain strings.
+  const flow = parseDiagramSpec("{type: 'process', title: 'How a bill becomes law', steps: ['Drafted', 'Debated', 'Voted on']}")
+  assert.equal(flow.type, 'steps')
+  assert.deepEqual(
+    flow.nodes.map((node) => node.label),
+    ['Drafted', 'Debated', 'Voted on'],
+  )
+  // Alias names and fields.
+  const mind = parseDiagramSpec(
+    '{"type":"mindmap","nodes":[{"name":"Plants","description":"make food"},{"title":"Roots"},{"label":"Leaves"}]}',
+  )
+  assert.equal(mind.type, 'hub')
+  assert.equal(mind.nodes[0].detail, 'make food')
+  assert.equal(mind.nodes[1].label, 'Roots')
+  // A missing quote and a trailing comma still parse.
+  assert.equal(parseDiagramSpec('{"type":"steps","nodes":[{"label":"A"},{"label":"B"},]}').nodes.length, 2)
+})
+
 test('diagram labels wrap to at most two lines', () => {
   assert.deepEqual(wrapLabel('Carbon dioxide intake'), ['Carbon dioxide', 'intake'])
   assert.equal(wrapLabel('one two three four five six seven').length, 2)

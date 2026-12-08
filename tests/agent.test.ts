@@ -21,13 +21,48 @@ test('anything that is not a valid tool call is ignored', () => {
   assert.equal(parseToolCall('```tool\n{"name":"delete_everything"}\n```'), null)
   assert.equal(parseToolCall('```tool\n{"name":"read","url":"javascript:alert(1)"}\n```'), null)
   assert.equal(parseToolCall('```tool\n{"name":"search","query":"   "}\n```'), null)
-  // still streaming, not closed yet
-  assert.equal(parseToolCall('```tool\n{"name":"search","query":"x"}'), null)
+  // A fence left open is still the call: this only runs once the reply is complete.
+  assert.deepEqual(parseToolCall('```tool\n{"name":"search","query":"x"}'), { name: 'search', query: 'x' })
+})
+
+test('tool calls survive the shapes and labels small models emit', () => {
+  // Fence labels other than "tool".
+  assert.deepEqual(parseToolCall('```tool_call\n{"name":"search","query":"x"}\n```'), { name: 'search', query: 'x' })
+  assert.deepEqual(parseToolCall('```json\n{"name":"read","url":"https://example.com"}\n```'), {
+    name: 'read',
+    url: 'https://example.com',
+  })
+  // Argument shapes borrowed from other APIs.
+  assert.deepEqual(parseToolCall('```tool\n{"tool":"web_search","args":{"query":"x"}}\n```'), { name: 'search', query: 'x' })
+  assert.deepEqual(parseToolCall('```tool\n{"name":"search","arguments":"{\\"query\\":\\"x\\"}"}\n```'), {
+    name: 'search',
+    query: 'x',
+  })
+  assert.deepEqual(
+    parseToolCall('```tool\n{"type":"function","function":{"name":"search","arguments":"{\\"q\\":\\"x\\"}"}}\n```'),
+    { name: 'search', query: 'x' },
+  )
+  // Near-miss names and keys.
+  assert.deepEqual(parseToolCall('```tool\n{"name":"calculator","expr":"2+2"}\n```'), { name: 'calculate', expression: '2+2' })
+  assert.deepEqual(parseToolCall('```tool\n{"name":"read","link":"https://example.com"}\n```'), {
+    name: 'read',
+    url: 'https://example.com',
+  })
+  // Sloppy JSON: single quotes, a trailing comma, smart quotes, an open brace.
+  assert.deepEqual(parseToolCall("```tool\n{'name': 'search', 'query': 'x',}\n```"), { name: 'search', query: 'x' })
+  assert.deepEqual(parseToolCall('```tool\n{“name”:“search”,“query”:“x”}\n```'), { name: 'search', query: 'x' })
+  assert.deepEqual(parseToolCall('```tool\n{"name":"search","query":"x"'), { name: 'search', query: 'x' })
+  // A sentence after the block does not confuse the labelled fence.
+  assert.deepEqual(parseToolCall('```tool\n{"name":"search","query":"x"}\n```\nSearching now.'), {
+    name: 'search',
+    query: 'x',
+  })
 })
 
 test('tool blocks are hidden from the answer, even while streaming', () => {
   assert.equal(stripToolCalls('Checking.\n```tool\n{"name":"search","query":"x"}\n```'), 'Checking.')
   assert.equal(stripToolCalls('Checking.\n```tool\n{"name":"sea'), 'Checking.')
+  assert.equal(stripToolCalls('Checking.\n```json\n{"name":"search","query":"x"}\n```'), 'Checking.')
   assert.equal(stripToolCalls('```python\nprint(1)\n```'), '```python\nprint(1)\n```')
 })
 
