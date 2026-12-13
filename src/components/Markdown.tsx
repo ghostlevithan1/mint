@@ -10,16 +10,12 @@ import {
 } from '../lib/generatedFiles'
 import { isImageLine, isImageUrl } from '../lib/imageLinks'
 import { PlotImage } from './PlotImage'
-import { DiagramView } from './DiagramView'
-import { PdfCard } from './PdfCard'
-import { InlineRemoteImage, RemoteImage } from './RemoteImage'
+import { RemoteImage } from './RemoteImage'
+import { MultipleChoiceQuestion } from './MultipleChoiceQuestion'
 
 type InlineToken =
   | { type: 'text'; value: string }
   | { type: 'strong'; value: string }
-  | { type: 'em'; value: string }
-  | { type: 'code'; value: string }
-  | { type: 'link'; url: string; label: string }
   | { type: 'math'; value: string; display: boolean }
   | { type: 'image'; url: string; alt: string }
 
@@ -115,31 +111,6 @@ function tokenizeInline(text: string): InlineToken[] {
   }
 
   while (index < text.length) {
-    if (text[index] === '`') {
-      const end = text.indexOf('`', index + 1)
-      if (end > index + 1) {
-        flush()
-        tokens.push({ type: 'code', value: text.slice(index + 1, end) })
-        index = end + 1
-        continue
-      }
-    }
-
-    if (text[index] === '[') {
-      const closeBracket = text.indexOf('](', index + 1)
-      const closeParen = closeBracket > index ? text.indexOf(')', closeBracket + 2) : -1
-      if (closeBracket > index + 1 && closeParen > closeBracket) {
-        const label = text.slice(index + 1, closeBracket).trim()
-        const url = text.slice(closeBracket + 2, closeParen).trim()
-        if (/^https?:\/\/\S+$/i.test(url) && !label.includes('](')) {
-          flush()
-          tokens.push({ type: 'link', url, label: label || url })
-          index = closeParen + 1
-          continue
-        }
-      }
-    }
-
     if (text.startsWith('![', index)) {
       const closeBracket = text.indexOf('](', index + 2)
       const closeParen = closeBracket > index ? text.indexOf(')', closeBracket + 2) : -1
@@ -161,23 +132,6 @@ function tokenizeInline(text: string): InlineToken[] {
         flush()
         tokens.push({ type: 'strong', value: text.slice(index + 2, end) })
         index = end + 2
-        continue
-      }
-    }
-
-    // *emphasis*: the opening star hugs a word and is not inside one, so
-    // arithmetic such as 2 * 3 or 2*3*4 stays plain text.
-    if (
-      text[index] === '*' &&
-      text[index + 1] !== '*' &&
-      /\S/.test(text[index + 1] ?? ' ') &&
-      !/[\p{L}\p{N}]/u.test(text[index - 1] ?? ' ')
-    ) {
-      const end = text.indexOf('*', index + 1)
-      if (end > index + 1 && /\S/.test(text[end - 1]) && text[end + 1] !== '*') {
-        flush()
-        tokens.push({ type: 'em', value: text.slice(index + 1, end) })
-        index = end + 1
         continue
       }
     }
@@ -245,24 +199,22 @@ function inline(text: string, keyPrefix: string): ReactNode[] {
     if (token.type === 'strong') {
       return <strong key={key}>{inline(token.value, key)}</strong>
     }
-    if (token.type === 'em') {
-      return <em key={key}>{inline(token.value, key)}</em>
-    }
-    if (token.type === 'code') {
-      return <code key={key}>{token.value}</code>
-    }
-    if (token.type === 'link') {
-      return (
-        <a key={key} href={token.url} target="_blank" rel="noreferrer noopener">
-          {token.label}
-        </a>
-      )
-    }
     if (token.type === 'math') {
       return <MathNode key={key} tex={token.value} display={token.display} />
     }
     if (token.type === 'image') {
-      return <InlineRemoteImage key={key} url={token.url} alt={token.alt} />
+      return (
+        <a
+          key={key}
+          className="markdown-inline-image"
+          href={token.url}
+          target="_blank"
+          rel="noreferrer noopener"
+          title={token.alt}
+        >
+          <img src={token.url} alt={token.alt} loading="lazy" decoding="async" referrerPolicy="no-referrer" />
+        </a>
+      )
     }
     return <span key={key}>{token.value}</span>
   })
@@ -272,14 +224,14 @@ type Block =
   | { type: 'heading'; level: 2 | 3; text: string }
   | { type: 'paragraph'; text: string }
   | { type: 'bullets'; items: string[] }
-  | { type: 'numbers'; items: string[]; start: number }
-  | { type: 'rule' }
+  | { type: 'numbers'; items: string[] }
   | { type: 'quote'; text: string }
   | { type: 'table'; rows: string[][] }
   | { type: 'code'; code: string; info: FenceInfo }
   | { type: 'math'; tex: string }
   | { type: 'image'; url: string; alt: string }
-  | { type: 'plot' | 'diagram' | 'pdf'; code: string; open: boolean }
+  | { type: 'plot'; code: string }
+  | { type: 'mcq'; code: string }
 
 function CodeFileCard({ code, info }: { code: string; info: FenceInfo }) {
   const [copied, setCopied] = useState(false)
@@ -415,9 +367,10 @@ function parseBlocks(text: string): Block[] {
         cursor += 1
       }
       const language = info.split(/\s+/)[0]?.toLowerCase() ?? ''
-      if (language === 'plot' || language === 'diagram' || language === 'pdf') {
-        // An unclosed fence is still streaming, so its JSON is not complete yet.
-        blocks.push({ type: language, code: codeLines.join('\n'), open: cursor >= lines.length })
+      if (language === 'plot') {
+        blocks.push({ type: 'plot', code: codeLines.join('\n') })
+      } else if (language === 'mcq') {
+        blocks.push({ type: 'mcq', code: codeLines.join('\n') })
       } else {
         blocks.push({
           type: 'code',
@@ -429,15 +382,14 @@ function parseBlocks(text: string): Block[] {
       continue
     }
 
-    const heading = /^(#{1,6})\s+(.*)$/.exec(trimmed)
-    if (heading) {
+    if (trimmed.startsWith('### ')) {
       flushParagraph()
-      blocks.push({ type: 'heading', level: heading[1].length <= 2 ? 2 : 3, text: heading[2] })
+      blocks.push({ type: 'heading', level: 3, text: trimmed.slice(4) })
       continue
     }
-    if (/^(?:-{3,}|\*{3,}|_{3,})$/.test(trimmed)) {
+    if (trimmed.startsWith('## ')) {
       flushParagraph()
-      blocks.push({ type: 'rule' })
+      blocks.push({ type: 'heading', level: 2, text: trimmed.slice(3) })
       continue
     }
     if (trimmed.startsWith('> ')) {
@@ -445,31 +397,27 @@ function parseBlocks(text: string): Block[] {
       blocks.push({ type: 'quote', text: trimmed.slice(2) })
       continue
     }
-    const BULLET = /^[-*+]\s+/
-    if (BULLET.test(trimmed)) {
+    if (trimmed.startsWith('- ')) {
       flushParagraph()
       const items: string[] = []
       let cursor = index
-      while (cursor < lines.length && BULLET.test(lines[cursor].trim())) {
-        items.push(lines[cursor].trim().replace(BULLET, ''))
+      while (cursor < lines.length && lines[cursor].trim().startsWith('- ')) {
+        items.push(lines[cursor].trim().slice(2))
         cursor += 1
       }
       blocks.push({ type: 'bullets', items })
       index = cursor - 1
       continue
     }
-    const NUMBERED = /^(\d+)[.)]\s+/
-    const numbered = NUMBERED.exec(trimmed)
-    if (numbered) {
+    if (/^\d+\.\s/.test(trimmed)) {
       flushParagraph()
       const items: string[] = []
       let cursor = index
-      while (cursor < lines.length && NUMBERED.test(lines[cursor].trim())) {
-        items.push(lines[cursor].trim().replace(NUMBERED, ''))
+      while (cursor < lines.length && /^\d+\.\s/.test(lines[cursor].trim())) {
+        items.push(lines[cursor].trim().replace(/^\d+\.\s/, ''))
         cursor += 1
       }
-      // Keep the author's numbering when display maths or prose splits a list.
-      blocks.push({ type: 'numbers', items, start: Number(numbered[1]) })
+      blocks.push({ type: 'numbers', items })
       index = cursor - 1
       continue
     }
@@ -524,15 +472,12 @@ export const Markdown = memo(function Markdown({ text }: { text: string }) {
         }
         if (block.type === 'numbers') {
           return (
-            <ol key={index} start={block.start === 1 ? undefined : block.start}>
+            <ol key={index}>
               {block.items.map((item, itemIndex) => (
                 <li key={itemIndex}>{inline(item, `n-${index}-${itemIndex}`)}</li>
               ))}
             </ol>
           )
-        }
-        if (block.type === 'rule') {
-          return <hr key={index} />
         }
         if (block.type === 'quote') {
           return <blockquote key={index}>{inline(block.text, `q-${index}`)}</blockquote>
@@ -551,13 +496,10 @@ export const Markdown = memo(function Markdown({ text }: { text: string }) {
           return <RemoteImage key={index} url={block.url} alt={block.alt} />
         }
         if (block.type === 'plot') {
-          return <PlotImage key={index} spec={block.code} streaming={block.open} />
+          return <PlotImage key={index} spec={block.code} />
         }
-        if (block.type === 'diagram') {
-          return <DiagramView key={index} spec={block.code} streaming={block.open} />
-        }
-        if (block.type === 'pdf') {
-          return <PdfCard key={index} spec={block.code} streaming={block.open} />
+        if (block.type === 'mcq') {
+          return <MultipleChoiceQuestion key={index} spec={block.code} />
         }
         if (block.type === 'table') {
           return (
